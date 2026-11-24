@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Word clipboard capture</title>
+<style>
+    body { font: 14px Segoe UI, Arial; margin: 20px; max-width: 1100px }
+    #pad { border: 2px dashed #0b5cad; min-height: 80px; padding: 12px; outline: none }
+    table { border-collapse: collapse; width: 100% } td, th { border: 1px solid #ccc; padding: 4px; vertical-align: top; font-size: 12px }
+    input[type=text] { width: 420px }
+</style>
+<h1>Word clipboard capture</h1>
+<p>Copy something in Word (Desktop or Online), then click the box and press <b>Ctrl+V</b>. Nothing is inserted or uploaded:
+    the raw clipboard flavours (text/html, text/plain, text/rtf, image files) are stored in memory. When done, click
+    <b>Download JSON</b> and replay it:<br>
+    <code>node run-demo.mjs --fixtures word-captures.json</code> (RoosterJS demo) and
+    <code>node outlook/run-outlook.mjs --cdp http://localhost:9222 --fixtures word-captures.json</code> (Outlook).</p>
+<p>Source: <select id="src"><option>Word Desktop (Windows)</option><option>Word Online</option><option>Word Mac</option><option>Other</option></select>
+    Note: <input id="note" type="text" placeholder="what did you copy? e.g. 3-level bullet list with custom bullets"></p>
+<div id="pad" contenteditable="true">Click here and paste (Ctrl+V)</div>
+<p><button id="dl">Download JSON</button> <button id="clear">Clear</button> <span id="count">0 captures</span></p>
+<table><thead><tr><th>id</th><th>source / note</th><th>types</th><th>sizes</th><th>Word markers</th></tr></thead><tbody id="rows"></tbody></table>
+<script>
+    const caps = [];
+    const $ = id => document.getElementById(id);
+    function markers(h) {
+        return [
+            /xmlns:w="urn:schemas-microsoft-com:office:word"/.test(h) && 'Word desktop ns',
+            /ProgId content=Word\.Document|name="?ProgId"?\s+content="?Word/.test(h) && 'ProgId Word',
+            /mso-list:\s*l\d/.test(h) && 'mso-list',
+            /OutlineElement|BulletListStyle|NumberListStyle|WACImage/.test(h) && 'Word Online classes',
+            /src="?file:/i.test(h) && '⚠ file:/// images',
+            /StartFragment/.test(h) && 'StartFragment',
+        ].filter(Boolean).join(', ');
+    }
+    async function toB64(f) {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return btoa(bin);
+    }
+    $('pad').addEventListener('paste', async e => {
+        e.preventDefault();
+        const cd = e.clipboardData;
+        const files = Array.from(cd.files || []);
+        const c = {
+            id: 'CAP-' + String(caps.length + 1).padStart(2, '0'),
+            source: $('src').value,
+            note: $('note').value,
+            types: Array.from(cd.types),
+            html: cd.getData('text/html'),
+            text: cd.getData('text/plain'),
+            rtf: cd.getData('text/rtf'),
+            images: [],
+            ua: navigator.userAgent,
+            time: new Date().toISOString(),
+        };
+        for (const f of files) c.images.push({ type: f.type, name: f.name, size: f.size, b64: await toB64(f) });
+        caps.push(c);
+        const tr = document.createElement('tr');
+        [c.id, c.source + ' — ' + c.note, c.types.join(', '),
+         `html ${c.html.length} · text ${c.text.length} · rtf ${c.rtf.length} · images ${c.images.length}`, markers(c.html)]
+            .forEach(t => { const td = document.createElement('td'); td.textContent = t; tr.appendChild(td); });
+        $('rows').appendChild(tr);
+        $('count').textContent = caps.length + ' captures';
+        $('note').value = '';
+    });
+    $('dl').onclick = () => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify({ captures: caps }, null, 2)], { type: 'application/json' }));
+        a.download = 'word-captures.json';
+        a.click();
+    };
+    $('clear').onclick = () => { caps.length = 0; $('rows').textContent = ''; $('count').textContent = '0 captures'; };
+</script>
