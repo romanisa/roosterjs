@@ -31,6 +31,15 @@ matters** (finding IDs refer to `../REPORT.md`). Record answers in `RESULTS-TEMP
       editor plugin list, `processPastedContentFromWordDesktop`, `getDocumentSource`, `PastePropertyNames`).
 - [ ] `EditorOptions.defaultPasteType` / `PasteTypeOrGetter` — is the default `normal` (keep source) as in the demo,
       or `mergeFormat` / plain text under some condition (e.g. per-user setting "paste as plain text", reply/forward)?
+- [ ] **Paste-options UI**: does compose show a paste-options callout after Ctrl+V (RoosterJS-react
+      `createPasteOptionPlugin` or an Outlook component)? Exact button labels (needed for the kit's
+      `--option-label-text` / `--option-label-merge`), which `PasteType` each calls (`asPlainText`, `mergeFormat`,
+      `asImage`), and whether a context-menu "Paste as plain text" or Ctrl+Shift+V handler exists in OWA and Monarch.
+- [ ] Merge Formatting options: does Outlook pass `preserveParagraphDecorator` or its own `mergeFormat` handling?
+      (RoosterJS default flattens headings and drops sub/superscript — F-16.)
+- [ ] **Markdown paste (F-15)**: search `MarkdownPastePlugin`, `roosterjs-content-model-markdown`, `autoConversion`,
+      `isPastedContentMarkdown`. If registered with `autoConversion: true`, Word Desktop lists can be replaced by typed
+      numbers and Ctrl+Shift+V text turned into lists. Record the options and whether it is flighted.
 - [ ] `allowedCustomPasteType` — does Outlook read custom flavours (e.g. internal Outlook formats)?
 - [ ] `experimentalFeatures` passed to the editor (e.g. `FilterInvisibleUnicode`, `HandleDropInternalContent`).
 
@@ -57,6 +66,8 @@ matters** (finding IDs refer to `../REPORT.md`). Record answers in `RESULTS-TEMP
 - [ ] Trusted Types policy names (`trustedTypes.createPolicy`) and whether paste HTML is passed through DOMPurify or an
       Outlook sanitizer **before** RoosterJS sees it (would strip `<meta>`/`<html xmlns:w>` → Word detection fails →
       `default` branch; compare `detectedSource` in recordings vs demo replay).
+- [ ] Does the HTML sanitiser (or `trustedHTMLHandler` / DOMCreator passed to the editor) remove unknown tags such as
+      `<o:p>`? Removing them makes Word list paragraphs "thin wrappers" and enables F-15 if Markdown paste is on.
 - [ ] Any `<style>` / `mso-` removal before RoosterJS (Word list detection needs `@list l0:level1` CSS for numbering
       formats).
 
@@ -84,3 +95,5 @@ matters** (finding IDs refer to `../REPORT.md`). Record answers in `RESULTS-TEMP
 | F-06 wide table overflow | RoosterJS (no fit-to-width) / Outlook compose | Outlook |
 | F-07 `file:///` images | Outlook (RTF/clipboard image recovery) — RoosterJS has no hook for it today | Outlook |
 | F-11 Word Online plain content detected as `default` | RoosterJS detection | – |
+| F-15 Markdown auto-conversion replaces Word lists / converts Ctrl+Shift+V text | RoosterJS `MarkdownPastePlugin` / `isPastedContentMarkdown` | Outlook plugin options / sanitiser stripping `<o:p>` |
+| F-16 Merge Formatting flattens headings, drops sub/superscript | RoosterJS `mergeModel` (`keepSourceEmphasisFormat`) | Outlook merge options |

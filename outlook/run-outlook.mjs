@@ -6,13 +6,14 @@
 //   Monarch: set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222, start olk.exe, open a new mail
 //            (pop the compose out into its own window if it is not found in the main page)
 //   node outlook/run-outlook.mjs --cdp http://localhost:9222 [--page outlook] [--only WD-01,WD-08] [--out results-owa]
+//        [--modes keep,merge,text,shift] (default all) [--option-label-text "Keep text only"] [--option-label-merge "Merge formatting"]
 //   Self-test against the RoosterJS demo with CSP enforced: node outlook/run-outlook.mjs --launch http://localhost:8765/index.html
 import { chromium } from 'playwright';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
-import { logResult, writeOutputs, screenshotSource, loadFixtures } from '../lib/gallery.mjs';
+import { logResult, writeOutputs, screenshotSource, loadFixtures, resultKey } from '../lib/gallery.mjs';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const arg = (n, d) => {
@@ -25,6 +26,8 @@ const launchUrl = arg('launch');
 const pageMatch = new RegExp(arg('page', 'outlook|office|live\\.com|localhost'), 'i');
 const selector = arg('selector', '');
 const only = arg('only', '');
+const MODES = arg('modes', 'keep,merge,text,shift').split(',');
+const optionLabels = { text: arg('option-label-text'), merge: arg('option-label-merge') };
 const outDir = path.resolve(arg('out', path.join(dir, '..', 'results-outlook')));
 const label = arg('label', cdp ? 'Outlook (CDP)' : `launched ${launchUrl}`);
 if (!cdp && !launchUrl) throw new Error('Pass --cdp http://localhost:9222 or --launch <url>');
@@ -62,26 +65,28 @@ const fixtures = (await loadFixtures(arg('fixtures'))).filter(f => !only || only
 const results = [];
 const refBrowser = has('no-source-shots') ? null : await chromium.launch().catch(() => null);
 const refCtx = refBrowser && (await refBrowser.newContext());
-for (const f of fixtures) {
+for (const mode of MODES) {
+  for (const f of fixtures) {
     const errors = [];
     const onErr = e => errors.push(e.message);
     page.on('pageerror', onErr);
     let r;
     try {
-        r = await page.evaluate(([id, sel]) => window.__wpo.runOne(id, { selector: sel || undefined }), [f.id, selector]);
+        r = await page.evaluate(([id, sel, mode, optionLabel]) => window.__wpo.runOne(id, { selector: sel || undefined, mode, optionLabel }), [f.id, selector, mode, optionLabels[mode] || undefined]);
         await page.evaluate(() => document.querySelectorAll('.ms-Layer').forEach(e => (e.style.display = 'none'))); // paste-options callout
         const ed = await page.evaluateHandle(sel => (sel ? document.querySelector(sel) : window.__wph.findEditor()), selector);
-        await ed.asElement().screenshot({ path: path.join(shotDir, `${f.id}-out.png`) }).catch(e => (r.shotError = e.message));
+        await ed.asElement().screenshot({ path: path.join(shotDir, `${resultKey({ id: f.id, mode })}-out.png`) }).catch(e => (r.shotError = e.message));
     } catch (e) {
-        r = { id: f.id, fatal: e.message.split('\n')[0], checks: [] };
+        r = { id: f.id, mode, fatal: e.message.split('\n')[0], checks: [] };
     }
     page.off('pageerror', onErr);
     r.consoleErrors = errors;
     r.summary ??= { total: r.checks.length, failed: r.checks.filter(c => !c.pass).length };
     Object.assign(r, { source: f.source, category: f.category, title: f.title, origin: f.origin });
-    if (refCtx) await screenshotSource(refCtx, f, path.join(shotDir, `${f.id}-src.png`), 760).catch(e => (r.refError = e.message));
+    if (refCtx && mode == MODES[0]) await screenshotSource(refCtx, f, path.join(shotDir, `${f.id}-src.png`), 760).catch(e => (r.refError = e.message));
     results.push(r);
     logResult(r);
+  }
 }
 if (!has('keep-last')) await page.evaluate(() => window.__wpo.clear()).catch(() => {});
 await refBrowser?.close();

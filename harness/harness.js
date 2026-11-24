@@ -268,7 +268,130 @@
         ];
     }
 
-    async function run(fixture, editor) {
+    // ---------- paste modes ----------
+    // keep  = Ctrl+V (Keep Source Formatting, RoosterJS pasteType 'normal')
+    // merge = Ctrl+V, then paste-options callout "Merge formatting" (RoosterJS 'mergeFormat')
+    // text  = Ctrl+V, then paste-options callout "Text only"        (RoosterJS 'asPlainText')
+    // shift = Ctrl+Shift+V: the browser delivers text/plain only (verified in Chromium), no callout involved
+    const MODES = ['keep', 'merge', 'text', 'shift'];
+    const OPTION_LABELS = {
+        // RoosterJS demo (roosterjs-react PasteOptions): "Paste text (T)", "Paste text and merge format (M)".
+        // Outlook / Word wording: "Keep text only", "Merge formatting", "Paste as plain text".
+        text: /^(paste text(?! and)|keep text only|text only|paste as (plain )?text|plain text)/i,
+        merge: /merge format/i,
+    };
+    const labelOf = e => ((e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || '') + '').trim();
+    const optionButtons = root =>
+        Array.from(document.querySelectorAll('button,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="option"]')).filter(
+            e => !root.contains(e) && labelOf(e)
+        );
+
+    async function selectPasteOption(root, mode, opts = {}) {
+        const re = opts.optionLabel ? new RegExp(opts.optionLabel, 'i') : OPTION_LABELS[mode];
+        const find = () => optionButtons(root).filter(e => re.test(labelOf(e)) && e.getClientRects().length).pop();
+        const tried = [];
+        const deadline = performance.now() + (opts.optionTimeout || 2500);
+        let btn = null;
+        let step = 0;
+        while (!btn && performance.now() < deadline) {
+            btn = find();
+            if (btn) break;
+            // Open the callout's button list: first the Ctrl key (RoosterJS/Word convention), then click the "(Ctrl)" pill.
+            if (step == 0) {
+                root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true, cancelable: true }));
+                root.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', bubbles: true, cancelable: true }));
+                tried.push('Ctrl key');
+            } else if (step == 1) {
+                const pill = Array.from(document.querySelectorAll('.ms-Layer *,[role="dialog"] *,[aria-label*="aste option" i]')).find(
+                    e => !root.contains(e) && (/\(Ctrl\)/.test(e.textContent) || /paste option/i.test(e.getAttribute('aria-label') || '')) && e.children.length <= 2
+                );
+                if (pill) pill.click(), tried.push('clicked "' + labelOf(pill).slice(0, 30) + '"');
+            }
+            step++;
+            await sleep(250);
+        }
+        if (!btn) {
+            const seen = optionButtons(root).map(labelOf).filter(l => /paste|text|format|merge|keep/i.test(l)).slice(0, 8);
+            return { applied: false, via: `no "${mode}" paste option found (tried: ${tried.join(', ') || '-'}; candidates: ${seen.join(' | ') || 'none'})` };
+        }
+        const before = root.innerHTML;
+        btn.click();
+        await waitForStable(root, before, 5000);
+        return { applied: true, via: 'paste option: ' + labelOf(btn) };
+    }
+
+    function textStyleCombos(root) {
+        const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const combos = new Map();
+        const emph = { bold: 0, italic: 0, underline: 0, strike: 0 };
+        while (w.nextNode()) {
+            const t = w.currentNode;
+            if (!t.nodeValue.replace(/[\s\u00a0\u200b]/g, '')) continue;
+            const el = t.parentElement;
+            const s = getComputedStyle(el);
+            const inLink = !!el.closest('a');
+            let deco = '';
+            for (let e = el; e && e != root.parentElement; e = e.parentElement) deco += ' ' + getComputedStyle(e).textDecorationLine;
+            if (parseInt(s.fontWeight) >= 600) emph.bold++;
+            if (s.fontStyle == 'italic') emph.italic++;
+            if (/underline/.test(deco) && !inLink) emph.underline++;
+            if (/line-through/.test(deco)) emph.strike++;
+            const key = [s.fontFamily.split(',')[0].replace(/["']/g, '').trim(), s.fontSize, inLink ? '(link colour)' : s.color, s.backgroundColor == 'rgba(0, 0, 0, 0)' ? '' : 'bg ' + s.backgroundColor].filter(Boolean).join(' / ');
+            combos.set(key, (combos.get(key) || 0) + t.nodeValue.length);
+        }
+        return { combos: [...combos.entries()].sort((a, b) => b[1] - a[1]), emph };
+    }
+
+    function sourceFeatures(html) {
+        const body = (html || '').replace(/^[\s\S]*?<body\b[^>]*>/i, '').replace(/<!--[\s\S]*?-->/g, '');
+        return {
+            bold: /<(b|strong)\b|font-weight:\s*(bold|[6-9]00)/i.test(body),
+            italic: /<(i|em)\b|font-style:\s*italic/i.test(body),
+            underline: /<u\b|text-decoration:[^;"']*underline/i.test(body),
+            strike: /<(s|strike|del)\b|line-through/i.test(body),
+            table: /<table\b/i.test(body),
+            list: /<li\b|mso-list:\s*l\d/i.test(body),
+            image: /<(img|v:imagedata)\b/i.test(body),
+        };
+    }
+
+    function modeChecks(root, mode, fixture, clipText, sel) {
+        const out = [];
+        if (mode == 'merge' || mode == 'text') {
+            // RoosterJS only offers paste options when the clipboard has text AND html (e.g. not for an image-only copy).
+            const na = !sel.applied && !(clipText || '').trim();
+            out.push(['[M] paste option applied', sel.applied || na, na ? 'n/a: no text on clipboard, editor offers no paste options' : sel.via]);
+            if (!sel.applied) return out;
+        }
+        const { combos, emph } = textStyleCombos(root);
+        const comboDetail = combos.slice(0, 4).map(([k, n]) => `${k} (${n} ch)`).join('; ');
+        const nonLink = combos.filter(([k]) => !/link colour/.test(k));
+        const fams = new Set(nonLink.map(([k]) => k.split(' / ')[0]));
+        const sizes = new Set(nonLink.map(([k]) => k.split(' / ')[1]));
+        if (mode == 'text' || mode == 'shift') {
+            const tags = Array.from(root.querySelectorAll('b,strong,i,em,u,s,strike,del,ins,sub,sup,table,img,ol,ul,li,h1,h2,h3,h4,h5,h6,a[href],hr')).map(e => e.tagName.toLowerCase());
+            const emphasised = Object.entries(emph).filter(([, n]) => n).map(([k]) => k);
+            out.push(['[M] no rich structure (tables/lists/images/links/headings/emphasis)', tags.length == 0 && emphasised.length == 0, [...new Set(tags)].join(',') + (emphasised.length ? ' emphasis: ' + emphasised.join(',') : '')]);
+            out.push(['[M] uniform destination font/size/colour', combos.length <= 1, `${combos.length} style combos: ${comboDetail}`]);
+            const lines = s => (s || '').split(/\r?\n/).map(l => l.replace(/[\s\u00a0]+/g, ' ').trim()).filter(Boolean).length;
+            const srcLines = lines(clipText);
+            const outLines = lines(root.innerText);
+            out.push(['[M] line breaks kept (>= 90% of text/plain lines)', srcLines < 2 || outLines >= 0.9 * srcLines, `${outLines}/${srcLines} lines`]);
+        } else if (mode == 'merge') {
+            const f = fixture.srcFeatures || sourceFeatures(fixture.html);
+            const lost = ['bold', 'italic', 'underline', 'strike'].filter(k => f[k] && !emph[k]);
+            out.push(['[M] emphasis kept (bold/italic/underline/strike)', lost.length == 0, lost.length ? 'lost: ' + lost.join(',') : Object.entries(emph).filter(([, n]) => n).map(([k]) => k).join(',') || 'none in source']);
+            const lostStruct = [f.table && !root.querySelector('table') && 'table', f.list && !root.querySelector('li') && 'list', f.image && !root.querySelector('img') && 'image'].filter(Boolean);
+            out.push(['[M] structure kept (tables/lists/images)', lostStruct.length == 0, lostStruct.length ? 'lost: ' + lostStruct.join(',') : '']);
+            out.push(['[M] destination font family applied (1 family)', fams.size <= 1, [...fams].join(' | ')]);
+            out.push(['[M] destination font size applied (1 size)', sizes.size <= 1, [...sizes].join(' | ') + (root.querySelector('h1,h2,h3,h4,h5,h6') ? ' (headings present)' : '')]);
+        }
+        return out;
+    }
+
+    async function run(fixture, editor, opts = {}) {
+        const mode = opts.mode || fixture.mode || 'keep';
+        if (!MODES.includes(mode)) throw new Error('Unknown paste mode ' + mode + ' (use ' + MODES.join('|') + ')');
         const root = editor || findEditor();
         const pageErrors = [];
         const onErr = e => pageErrors.push(String((e && (e.message || e.reason)) || e));
@@ -278,22 +401,35 @@
         placeCaretAtEnd(root);
         const before = root.innerHTML;
         const dt = new DataTransfer();
-        dt.setData('text/plain', fixture.text != null ? fixture.text : (sourceText(fixture.html || '') || '').replace(/\s+/g, ' ').trim());
-        if (fixture.html) dt.setData('text/html', fixture.html);
-        if (fixture.rtf) dt.setData('text/rtf', fixture.rtf);
-        if (fixture.imageB64) dt.items.add(b64ToFile(fixture.imageB64));
+        const clipText = fixture.text != null ? fixture.text : (sourceText(fixture.html || '') || '').replace(/\s+/g, ' ').trim();
+        dt.setData('text/plain', clipText);
+        if (mode != 'shift') {
+            if (fixture.html) dt.setData('text/html', fixture.html);
+            if (fixture.rtf) dt.setData('text/rtf', fixture.rtf);
+            if (fixture.imageB64) dt.items.add(b64ToFile(fixture.imageB64));
+        }
 
         const t0 = performance.now();
+        // Key events a real Ctrl(+Shift)+V produces; they also dismiss a paste-options callout left over from an earlier paste.
+        const kb = (type, key, code) =>
+            root.dispatchEvent(new KeyboardEvent(type, { key, code, ctrlKey: true, shiftKey: mode == 'shift', bubbles: true, cancelable: true }));
+        kb('keydown', 'Control', 'ControlLeft');
+        kb('keydown', 'v', 'KeyV');
         const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
         root.dispatchEvent(ev);
+        kb('keyup', 'v', 'KeyV');
+        kb('keyup', 'Control', 'ControlLeft');
         const syncMs = performance.now() - t0;
         const { changedMs, changed } = await waitForStable(root, before);
         await waitImages(root);
         window.__pasteMs = changedMs;
+        const sel = mode == 'merge' || mode == 'text' ? await selectPasteOption(root, mode, opts) : { applied: true, via: mode == 'shift' ? 'text/plain only (Ctrl+Shift+V)' : 'Ctrl+V' };
+        if (sel.applied && sel.via.startsWith('paste option')) await waitImages(root);
 
         const h = makeHelpers(root);
         const results = [];
-        for (const [name, expr] of fixture.checks || []) {
+        // Fixture checks encode Keep Source Formatting expectations; other modes get mode-specific checks instead.
+        for (const [name, expr] of mode == 'keep' || opts.fixtureChecks ? fixture.checks || [] : []) {
             try {
                 // Checks may be pre-compiled functions (bundle builds; avoids eval under strict CSP) or expression strings.
                 const fn = typeof expr == 'function' ? expr : new Function('__h', `const {${Object.keys(h).join(',')},__pasteMs} = __h; return (${expr});`);
@@ -302,13 +438,16 @@
                 results.push([name, false, 'error: ' + e.message]);
             }
         }
-        genericChecks(root, fixture.html || '', pageErrors).forEach(r => results.push(r));
+        modeChecks(root, mode, fixture, clipText, sel).forEach(r => results.push(r));
+        genericChecks(root, fixture.html || clipText, pageErrors).forEach(r => results.push(r));
         window.removeEventListener('error', onErr);
         window.removeEventListener('unhandledrejection', onErr);
 
         return {
             id: fixture.id,
-            detectedSource: detectSource(fixture.html),
+            mode,
+            modeVia: sel.via,
+            detectedSource: mode == 'shift' ? 'none (text/plain only)' : detectSource(fixture.html),
             defaultPrevented: ev.defaultPrevented,
             changed,
             pasteMs: Math.round(changedMs),
@@ -320,5 +459,5 @@
         };
     }
 
-    window.__wph = { run, findEditor, sourceText, waitForStable, waitImages, genericChecks, detectSource, makeHelpers, b64ToFile };
+    window.__wph = { run, findEditor, sourceText, waitForStable, waitImages, genericChecks, detectSource, makeHelpers, b64ToFile, selectPasteOption, modeChecks, MODES };
 })();

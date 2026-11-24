@@ -6,7 +6,11 @@ on the Web and Monarch / new Outlook for Windows), with the RoosterJS editor lib
 **Status of Outlook part:** `client-web` and Outlook tenants were not reachable from the analysis environment. Outlook
 results therefore come from the provided kit (`outlook/`), which re-runs the exact same corpus in OWA/Monarch and
 attributes each difference automatically. All findings below are **demonstrated in RoosterJS**; whether Outlook
-inherits, mitigates or worsens them is the first thing the kit answers (≈15 min per client).
+inherits, mitigates or worsens them is the first thing the kit answers (≈15 min per client).<br>
+**Paste modes:** every fixture is run in all four ways a user can paste — **Keep Source Formatting** (Ctrl+V,
+RoosterJS `normal`), **Merge Formatting** and **Text Only** (chosen from the paste-options callout after Ctrl+V,
+RoosterJS `mergeFormat` / `asPlainText`) and **Ctrl+Shift+V** (browser delivers `text/plain` only). Sections 1–4 and
+the earlier 518/556 figure refer to Keep Source Formatting, which is what a plain Ctrl+V does (§3a).
 
 ---
 
@@ -28,6 +32,13 @@ inherits, mitigates or worsens them is the first thing the kit answers (≈15 mi
      margins kept, Office pseudo-fonts leak (F‑11/F‑12).
   4. **Paragraph/character details:** hanging indents removed, small caps / all caps dropped, wide tables overflow
      the compose width, TOC field codes become visible, bookmark/TOC links become dead anchors.
+- **Paste mode (§3a):** Ctrl+V = Keep Source Formatting and carries all findings below. **Merge Formatting** does
+  what it promises (582/590 mode checks; compose font applied, emphasis/lists/tables kept) but still has the list
+  defects F‑02/03/04/05 and broken `file:///` pictures (F‑07), and by design flattens every heading and drops
+  sub/superscript, highlight and shading (F‑16). **Text Only and Ctrl+Shift+V are clean** (1023/1023, line breaks kept).
+  New **F‑15**: RoosterJS's optional Markdown auto-conversion (on in the demo, off by default in the library) turns
+  Word Desktop numbered/bulleted lists into plain paragraphs with typed numbers, and turns Ctrl+Shift+V plain text
+  *into* lists. Outlook is affected only if it enables `MarkdownPastePlugin({ autoConversion: true })`.
 - **Outlook-specific risk areas to verify with the kit / code checklist:** RoosterJS version actually shipped (several
   Word fixes landed only in 9.46–9.62), Outlook `beforePaste` handlers and style sanitizers, image handling (data‑URI →
   inline attachment, `file:///` recovery, Word Online CDN URLs for recipients), and Monarch's native clipboard path.
@@ -39,6 +50,7 @@ inherits, mitigates or worsens them is the first thing the kit answers (≈15 mi
 | 1 Code study | RoosterJS paste pipeline: source detection → per-source pre-processing (Word Desktop / WAC) → sanitising DOM→Model → merge. Mapped Word-paste PRs to npm versions. | §4 code pointers, `outlook/CHECKLIST.md` §1 |
 | 2 Corpus | 30 synthetic Word Desktop fixtures (faithful CF_HTML: `xmlns:w`, `<style>` with `@list` defs, `mso-list`, conditional comments, VML), 13 Word Online fixtures (WAC classes, `OutlineElement`, `EOP`, `TextRun`), 11 real captures from RoosterJS GitHub issues and e2e tests. Each fixture has 5–20 executable checks + 6 generic checks. | `fixtures/corpus.mjs`, `templates.mjs` |
 | 3 Demo run | Playwright opens the RoosterJS demo, dispatches a `paste` event carrying the exact clipboard flavours (html, text, rtf, PNG file), waits for the editor, runs checks, screenshots source (Word HTML rendered by Chromium) vs. result. Every failure was triaged by hand (harness/fixture artifacts removed; root cause located in code). Validated that a real OS clipboard + Ctrl+V delivers the same HTML as the synthetic event. | `results/gallery.html`, `results/montage/*.png` |
+| 3a Paste modes | Each fixture re-run as Merge Formatting and Text Only (synthetic Ctrl+V, then the harness opens the paste-options callout with Ctrl and clicks the option, as a user does) and as Ctrl+Shift+V (`text/plain` only, verified against a real Ctrl+Shift+V in Chromium). `text/plain` is an `innerText` approximation of Word's CF_UNICODETEXT. Mode-specific `[M]` checks: emphasis and structure kept (merge), destination font/size/colour applied, no rich structure and line breaks kept (text / shift). Baseline run with the demo's Markdown auto-conversion **off** (to isolate the core engine, matching the library default); a second run with demo defaults isolates F‑15. | `results/` (baseline, 216 runs), `results-demo-defaults/` |
 | 4 Outlook kit | Same harness bundled CSP/Trusted‑Types‑safe (no eval) for OWA/Monarch; Playwright‑over‑CDP runner; real-paste recorder; clipboard capture page; Word source documents; demo-vs-Outlook attribution diff; code checklist. Self-tested against the demo with CSP **enforced**: identical results. | `outlook/` |
 
 Attribution rule used throughout: fails in demo **and** Outlook → RoosterJS; fails **only** in Outlook → Outlook
@@ -65,6 +77,40 @@ with the identical clipboard payload to apply the same rule to real content.
 
 🟢 no issue · 🟡 visible but content preserved · 🔴 content meaning or visibility affected.
 Outlook columns (OWA, Monarch): fill from `outlook/RESULTS-TEMPLATE.md` after running the kit.
+
+## 3a. Paste-mode matrix (RoosterJS demo)
+
+How each mode is triggered: **Keep Source** = Ctrl+V (RoosterJS default `normal`); **Merge** / **Text Only** = Ctrl+V,
+then the paste-options callout ("Paste text and merge format (M)" / "Paste text (T)" in RoosterJS; Outlook's
+wording may differ, e.g. "Merge formatting" / "Keep text only"); **Ctrl+Shift+V** = the browser hands the editor
+`text/plain` only, so no paste option is shown. Fixtures whose clipboard has no text (WD‑17 picture-only) count as n/a
+in Merge/Text Only.
+
+| | Keep Source (Ctrl+V) | Merge Formatting | Text Only | Ctrl+Shift+V |
+|---|---|---|---|---|
+| Checks passed (baseline, Markdown auto-conversion off) | 518/556 (93 %) | 582/590 (99 %) | 537/537 | 486/486 |
+| Clean fixtures (of 54) | 36 | 49 | 54 | 54 |
+| With demo defaults (Markdown auto-conversion on, F‑15) | 500/556 | 577/590 | 537/537 | 485/486 |
+| Lists / tables / images / links | kept (F‑03/04/05 list defects; F‑07 images) | kept, same counts as Keep (ol 40, ul 98, li 493, table 33, img 7, a 8) and **same list defects F‑03/04/05** | removed – text lines only | removed – text lines only |
+| Headings / Title / Quote style | kept (49 headings) | **flattened** to body paragraphs (0 headings; WD‑03, WD‑30, RD‑03/03W/06) | removed | removed |
+| Bold / italic / underline / strike | kept | kept | removed | removed |
+| Font family / size / colour | source (73 / 81 / 74 distinct per-fixture combos) | destination (one font and size per fixture; link blue kept) | destination | destination |
+| Highlight / shading / sub-, superscript | kept (F‑01/F‑11 exceptions) | **dropped** (8 and 2 fixtures) | dropped | dropped |
+| `file:///` pictures (text + picture) | broken (F‑07) | broken (F‑07, WD‑16/18/24) | not inserted | not inserted |
+| Line breaks / paragraphs | kept | kept | kept (≥ 90 % of lines) | kept |
+
+Interpretation:
+- **Merge Formatting inherits the structural findings.** Re-running the Keep-mode fixture checks on Merge output
+  (`run-demo.mjs --modes merge --all-checks`) shows the same list/paragraph defects: number formats (F‑03, WD‑08 5/6),
+  custom bullets (F‑04, WD‑09), list indentation (F‑05, WD‑04, RD‑03W), hanging indent (F‑02), `pre-wrap` leak
+  (F‑12), and `file:///` pictures (F‑07). Only the character-level findings disappear, because Merge discards those
+  formats anyway (F‑01, F‑11 sub/superscript; see F‑16). The `[M]` checks in the matrix test what Merge is *supposed*
+  to do (keep emphasis + structure, apply compose font), hence its higher score.
+- **Text Only and Ctrl+Shift+V behave correctly** in RoosterJS (no structure, compose font, line breaks kept) unless a
+  host enables Markdown auto-conversion (F‑15).
+- Merge Formatting is the mode most likely to match "make it look like the rest of my email": the gaps are headings
+  (by design: `preserveParagraphDecorator` is off) and sub/superscript (not part of the semantic format kept by
+  `mergeModel`'s `keepSourceEmphasisFormat`).
 
 ## 4. Findings
 
@@ -153,9 +199,43 @@ WO‑08: `https://…officeapps.live.com/…` image URLs are kept as remote `src
 reality they may be auth/session-bound and expire, i.e. visible to the sender but broken for recipients. Verify with
 a real recording + sending to an external mailbox, and check whether Outlook downloads and inlines them (CHECKLIST §4).
 
+### F‑15 Markdown auto-conversion rewrites Word lists and Ctrl+Shift+V text — RoosterJS (optional plugin) · High if enabled
+`MarkdownPastePlugin` (`roosterjs-content-model-markdown`, added Aug 2026; `autoConversion` defaults to **false**, the
+demo turns it on) re-runs every native paste through `isPastedContentMarkdown`: if `text/plain` *looks* like Markdown
+(`1. x`, `- x`, `* x`, `# x`, `> x`, `|a|b|`, `**b**`) and the HTML is a "thin wrapper" (only `div/p/br/span`
+with class/style), the HTML paste is discarded and the **plain text is parsed as Markdown** instead.
+- Word Desktop classic lists (`<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'>` + spans) qualify as thin
+  wrappers once `<o:p>` is removed by the HTML sanitiser (the demo's DOMPurify `trustedHTMLHandler` does), and Word's
+  CF_UNICODETEXT for lists is `1.<TAB>Number one` / `-<TAB>Dash`. Result (WD‑05…09, Keep **and** Merge): the real
+  `<ol>/<ul>` is replaced by plain `<div>`s containing typed `1.`/`•` text in the compose font, so list continuation,
+  indentation and the Word font are lost (`results-demo-defaults/montage/WD-05.png`). Content with other tags (`<b>`,
+  `<table>`, Word Online) or with `•<TAB>` bullets is not affected.
+- Ctrl+Shift+V (user explicitly asked for plain text) is also converted: RD‑01's text became `<ol><li>…`.
+- Not triggered by the Text Only / Merge callout options (no `pasteNativeEvent`).
+- Fix options: skip auto-conversion when `clipboardData.rawHtml` shows an Office source
+  (`ProgId=Word.Document`, `mso-list`), treat `mso-*` styles as formatting in `isThinWrapperOfPlainText`, and do not
+  convert when `text/html` is absent (Ctrl+Shift+V). Code: `markdown/lib/plugins/MarkdownPastePlugin.ts:91–110`,
+  `publicApi/isPastedContentMarkdown.ts`.
+- Outlook: impact depends on whether compose registers the plugin with `autoConversion: true` and whether its
+  sanitiser strips `<o:p>` (CHECKLIST §2, §5). The kit detects it either way (compare WD‑05…09 Keep/Merge and RD‑01
+  Ctrl+Shift+V).
+
+### F‑16 Merge Formatting flattens headings and drops sub/superscript, highlight, shading — RoosterJS (by design) · Low
+`mergeFormat` → `mergeModel(..., { mergeFormat: 'keepSourceEmphasisFormat' })`: only bold/italic/underline/strike
+survive; font, size, colour come from the insertion point; the paragraph decorator (`h1`–`h6`, Title, Quote) is removed
+unless `preserveParagraphDecorator` is set; block background removed; `superOrSubScriptSequence` and highlight are not
+in the kept semantic format. All 49 headings in the corpus become body text in Merge mode; WD‑01/WO‑13 lose sub- and
+superscript (H₂O → H2O, E=mc² → E=mc2), which can change meaning. Consider keeping sub/superscript (semantic, not
+visual) in `keepSourceEmphasisFormat`. Code: `roosterjs-content-model-dom/lib/modelApi/editing/mergeModel.ts`.
+
 ### Observations (not defects)
 - Line-height 115 % → 1.38 (intentional ×1.2 scaling in `paste.ts`). Bullet `li` elements carry
   `font-family: Symbol/Wingdings` (by design); verified that typing after the list keeps the body font.
+- Paste-options callout: while it is open, a new paste that is *not* preceded by a key press (e.g. a script, or a
+  paste the host triggers itself) does not refresh its stored clipboard, so choosing an option re-pastes the
+  previous clipboard (`roosterjs-react/lib/pasteOptions/plugin/createPasteOptionPlugin.ts:41`, contentChanged is only
+  handled when no pane is open). Real Ctrl+V dismisses the pane first, so users are not affected; the harness now
+  sends the same key events.
 - A capture that lost Word's `<head>` (RD‑03, re-serialised by a browser/tool) falls back to generic HTML: list glyphs
   become Symbol-font text and no real list is built. Real Word clipboards include the head; any Outlook sanitizer that
   strips `<html>`/`<meta>`/`<style>` before RoosterJS would cause exactly this degradation (CHECKLIST §5).
@@ -173,7 +253,9 @@ a real recording + sending to an external mailbox, and check whether Outlook dow
 | 7 | Custom bullet mapping; keep valid hanging indents; small-caps/all-caps handlers | RoosterJS | S–M | F‑04, F‑02, F‑01 |
 | 8 | Fit wide tables to compose width (option) | RoosterJS/Outlook | M | F‑06 |
 | 9 | Drop dead `#` links and hidden TOC field text; strip WAC pseudo-fonts | RoosterJS | S | F‑08/09/12 |
-| 10 | Add the corpus to RoosterJS e2e/unit tests (fixtures are self-contained HTML strings with executable checks) | RoosterJS | S | regression safety |
+| 10 | If Outlook enables Markdown paste: disable `autoConversion` for Office sources and Ctrl+Shift+V (or upstream the fix) | Outlook / RoosterJS | S | F‑15 |
+| 11 | Keep sub/superscript in Merge Formatting; document that Merge flattens headings | RoosterJS | S | F‑16 |
+| 12 | Add the corpus to RoosterJS e2e/unit tests (fixtures are self-contained HTML strings with executable checks) | RoosterJS | S | regression safety |
 
 ## 6. Draft upstream RoosterJS issues (not filed)
 
@@ -187,6 +269,9 @@ a real recording + sending to an external mailbox, and check whether Outlook dow
 6. **No handling for `font-variant: small-caps` / `text-transform: uppercase`.** Repro: WD‑01.
 7. **Hidden TOC field codes become visible; dead `#_Toc` links kept.** Repro: WD‑29, WD‑19.
 8. **Feature request: hook to resolve `file:///` images (RTF `\pict` extractor) on Word Desktop paste.** Repro: WD‑16/18.
+9. **Markdown auto-conversion replaces Word Desktop lists with typed numbers and converts Ctrl+Shift+V text into
+   lists.** Repro: WD‑05 HTML + `1.\tNumber one` text with `autoConversion: true`; RD‑01 text-only paste. Fix: F‑15.
+10. **Merge format paste drops sub/superscript.** Repro: WD‑01 Merge. Fix: F‑16.
 
 ## 7. Limitations
 
@@ -197,7 +282,11 @@ a real recording + sending to an external mailbox, and check whether Outlook dow
   browser delivers the same HTML. OS/Monarch-native clipboard transformations are only covered by the recorder.
 - **Synthetic Word markup** reproduces Word 365's CF_HTML structure from real samples; real captures (11) behaved
   consistently with it. Word Online markup changes frequently – real recordings should be added via the kit.
-- Only the default **"keep source formatting"** paste type was tested (not merge-format / plain text / as image).
+- Paste modes: Keep Source, Merge, Text Only and Ctrl+Shift+V are covered; "Paste as image" is not. Merge/Text Only
+  are applied through the RoosterJS paste-options callout; Outlook's own callout wording may differ (the kit matches
+  several wordings and accepts `--option-label-*`). Synthetic `text/plain` approximates Word's CF_UNICODETEXT
+  (`innerText`; Word uses `1.<TAB>` for list numbers where the approximation uses spaces) — real recordings remain the
+  ground truth for Text Only / Ctrl+Shift+V and F‑15.
 - Rendering was on Linux Chromium (fonts substitute Aptos/Segoe); geometric checks use relative positions.
 - Receiving side (how the sent HTML renders in Outlook desktop/Word engine, Gmail) is not covered.
 
@@ -206,14 +295,16 @@ a real recording + sending to an external mailbox, and check whether Outlook dow
 | Path | Content |
 |---|---|
 | `REPORT.md` | this report |
-| `results/gallery.html`, `results/results.json`, `results/montage/` | demo run: per-fixture checks, output HTML, source vs. result images |
+| `results/gallery.html`, `results/results.json`, `results/montage/` | demo baseline, 54 fixtures × 4 paste modes (Markdown auto-conversion off): per-run checks, output HTML, screenshots; montages for Keep Source |
+| `results-demo-defaults/` | same with the demo's default options (Markdown auto-conversion on) – evidence for F‑15; `results.json`, `gallery.html` and F‑15 montages (per-run screenshots omitted from the package, regenerate with `node run-demo.mjs --out results-demo-defaults`) |
 | `fixtures/corpus.mjs`, `fixtures/templates.mjs`, `fixtures/real/` | 54 fixtures with executable checks |
 | `harness/harness.js` | in-page paste harness (portable) |
-| `run-demo.mjs` | demo runner (`--only`, `--fixtures <captures.json>` for replaying real captures) |
+| `run-demo.mjs` | demo runner (`--only`, `--modes keep,merge,text,shift`, `--disable-demo-plugins markdownPaste`, `--fixtures <captures.json>` for replaying real captures) |
 | `outlook/` | OWA/Monarch kit: `README.md` (how to run), `wph-outlook.js`, `run-outlook.mjs`, `clipboard-capture.html`, `CHECKLIST.md`, `RESULTS-TEMPLATE.md` |
 | `word-docs/` | 30 Word Desktop fixtures as `.htm` documents + `INDEX.md` for real copy/paste |
 | `tools/compare.mjs` | demo-vs-Outlook attribution diff (`compare.md` + side-by-side `compare.html`) |
 | `tools/dump.mjs`, `tools/montage.py`, `tools/probe-*.mjs`, `tools/export-word-docs.mjs` | triage helpers |
 
 Reproduce the demo run: use the prebuilt demo in `roosterjs/dist/deploy` (scripts vendored locally, charset meta added);
-serve it (`python3 -m http.server 8765` in `dist/deploy`), then `node run-demo.mjs`.
+serve it (`python3 -m http.server 8765` in `dist/deploy`), then `node run-demo.mjs --disable-demo-plugins markdownPaste`
+(baseline) and `node run-demo.mjs --out results-demo-defaults` (F‑15).

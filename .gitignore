@@ -1,3 +1,5 @@
 node_modules/
 results-*/
+!results-demo-defaults/
 compare*/
+results-demo-defaults/shots/

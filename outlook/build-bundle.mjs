@@ -20,7 +20,7 @@ const HELPERS = 'root, cs, $$, txt, findText, blockOf, rgb, decorations, bgOf, c
 const list = (await loadFixtures(arg('fixtures'))).filter(f => !only || only.split(',').includes(f.id));
 const fixtureSrc = list
     .map(f => {
-        const meta = { id: f.id, source: f.source, category: f.category, title: f.title, origin: f.origin, html: f.html, text: f.text, rtf: f.rtf, imageB64: f.imageB64 };
+        const meta = { id: f.id, source: f.source, category: f.category, title: f.title, origin: f.origin, html: f.html, text: f.text, textOrigin: f.textOrigin, srcFeatures: f.srcFeatures, rtf: f.rtf, imageB64: f.imageB64, mode: f.mode };
         const checks = (f.checks || [])
             .map(([name, expr]) => {
                 new Function(`return (${expr});`); // fail the build on syntax errors
@@ -52,7 +52,18 @@ const runner = String.raw`
         const s = getSelection();
         s.removeAllRanges();
         s.addRange(r);
-        document.execCommand('delete');
+        await sleep(50); // let selectionchange reach the editor
+        // Backspace goes through the editor's own model-based delete (keeps RoosterJS's cached model in sync);
+        // execCommand is the fallback for editors that ignore synthetic keys.
+        const k = new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8, bubbles: true, cancelable: true });
+        ed.dispatchEvent(k);
+        await sleep(100);
+        if (!k.defaultPrevented || ed.innerText.trim()) {
+            r.selectNodeContents(ed);
+            s.removeAllRanges();
+            s.addRange(r);
+            document.execCommand('delete');
+        }
         await sleep(150);
         if (ed.innerText.trim()) throw new Error('Could not clear the editor; clear it manually and use runOne(id, {noClear:true})');
     }
@@ -75,9 +86,10 @@ const runner = String.raw`
         };
     }
 
+    const keyOf = r => (r.mode && r.mode != 'keep' ? r.id + '__' + r.mode : r.id);
     function log(r) {
         const f = r.checks.filter(c => !c.pass);
-        console.log('%c' + r.id + '  ' + (r.checks.length - f.length) + '/' + r.checks.length + ' pass  [' + r.detectedSource + ']  ' + r.pasteMs + 'ms', 'font-weight:bold;color:' + (f.length ? '#b00020' : '#176b2c'));
+        console.log('%c' + keyOf(r) + '  ' + (r.checks.length - f.length) + '/' + r.checks.length + ' pass  [' + r.detectedSource + ']  ' + r.pasteMs + 'ms', 'font-weight:bold;color:' + (f.length ? '#b00020' : '#176b2c'));
         f.forEach(c => console.log('   ✗ ' + c.name + (c.detail ? ' (' + c.detail + ')' : '')));
     }
 
@@ -86,15 +98,16 @@ const runner = String.raw`
         if (!fx) throw new Error('Unknown fixture ' + id);
         const ed = editor(opts.selector);
         if (!opts.noClear) await clear(ed);
+        const mode = opts.mode || fx.mode || 'keep';
         let r;
         try {
-            r = await W.run(fx, ed);
+            r = await W.run(fx, ed, { mode, optionLabel: opts.optionLabel, optionTimeout: opts.optionTimeout });
         } catch (e) {
-            r = { id, fatal: String(e && e.message || e), checks: [] };
+            r = { id, mode, fatal: String(e && e.message || e), checks: [] };
         }
         Object.assign(r, { source: fx.source, category: fx.category, title: fx.title, origin: fx.origin, env: env() });
         r.summary = { total: r.checks.length, failed: r.checks.filter(c => !c.pass).length };
-        const i = results.findIndex(x => x.id == id);
+        const i = results.findIndex(x => keyOf(x) == keyOf(r));
         i >= 0 ? results.splice(i, 1, r) : results.push(r);
         log(r);
         return r;
@@ -102,9 +115,12 @@ const runner = String.raw`
 
     async function runAll(opts = {}) {
         const ids = FIXTURES.map(f => f.id).filter(id => !opts.filter || new RegExp(opts.filter).test(id));
-        for (const id of ids) {
-            await runOne(id, opts);
-            await sleep(opts.pauseMs ?? 300);
+        const modes = opts.modes || (opts.mode ? [opts.mode] : W.MODES);
+        for (const mode of modes) {
+            for (const id of ids) {
+                await runOne(id, { ...opts, mode });
+                await sleep(opts.pauseMs ?? 300);
+            }
         }
         const tot = results.reduce((a, r) => a + r.checks.length, 0);
         const failed = results.reduce((a, r) => a + r.summary.failed, 0);
@@ -154,6 +170,13 @@ const runner = String.raw`
                 const st = await W.waitForStable(ed, before);
                 await W.waitImages(ed);
                 rec.pasteMs = Math.round(st.changedMs);
+                // Ctrl+Shift+V delivers text/plain only; otherwise optionally pick a paste option, like a user would.
+                rec.mode = !rec.types.includes('text/html') ? 'shift' : opts.mode || 'keep';
+                if (rec.mode == 'merge' || rec.mode == 'text') {
+                    const sel = await W.selectPasteOption(ed, rec.mode, opts);
+                    rec.modeVia = sel.via;
+                    if (!sel.applied) console.warn('Paste option not applied: ' + sel.via + ' (pick it manually, then __wpo.recapture())');
+                }
                 rec.detectedSource = W.detectSource(rec.html);
                 rec.outlookOutputHtml = ed.innerHTML;
                 rec.genericChecks = W.genericChecks(ed, rec.html, []).map(([name, pass, detail]) => ({ name, pass, detail }));
@@ -165,6 +188,16 @@ const runner = String.raw`
         document.addEventListener('paste', recListener, true);
         console.log('Recording. Paste from Word into the compose body (Ctrl+V). Then __wpo.stopRecording(); __wpo.download()');
     }
+    // Re-read the body into the last recording, e.g. after choosing a paste option by hand.
+    function recapture(mode) {
+        const rec = recordings[recordings.length - 1];
+        if (!rec) return console.log('No recording yet');
+        const ed = editor();
+        rec.outlookOutputHtml = ed.innerHTML;
+        if (mode) rec.mode = mode;
+        rec.genericChecks = W.genericChecks(ed, rec.html, []).map(([name, pass, detail]) => ({ name, pass, detail }));
+        console.log('Updated ' + rec.id + ' (mode ' + rec.mode + ')');
+    }
     function stopRecording() {
         document.removeEventListener('paste', recListener, true);
         recListener = null;
@@ -174,13 +207,17 @@ const runner = String.raw`
 
     window.__wpo = {
         fixtures: FIXTURES.map(f => f.id),
-        runOne, runAll, clear, download, startRecording, stopRecording, results, recordings, env,
+        runOne, runAll, clear, download, startRecording, stopRecording, recapture, results, recordings, env, modes: W.MODES,
         help() {
             console.log([
-                '__wpo.runAll()                     run every fixture (open an empty compose first)',
+                '__wpo.runAll()                     every fixture in all 4 paste modes (open an empty compose first)',
+                '__wpo.runAll({modes:["keep"]})     only Keep Source Formatting (also "merge", "text", "shift")',
                 '__wpo.runAll({filter:"^WD-0"})     run a subset (regex on id)',
-                '__wpo.runOne("WD-08")              run one fixture; result HTML stays in the body for inspection',
-                '__wpo.startRecording({note:"..."}) record real Ctrl+V pastes from Word',
+                '__wpo.runOne("WD-08", {mode:"merge"}) one fixture/mode; result HTML stays in the body',
+                '   modes: keep = Ctrl+V · merge / text = Ctrl+V then paste-options callout · shift = Ctrl+Shift+V (text/plain only)',
+                '   if the callout labels differ: {optionLabel:"Keep text only"} (regex)',
+                '__wpo.startRecording({note:"...", mode:"merge"}) record real pastes from Word; mode picks the paste option afterwards',
+                '__wpo.recapture("text")            re-read the body into the last recording after choosing an option by hand',
                 '__wpo.stopRecording()',
                 '__wpo.download()                   save results (or recordings) as JSON',
             ].join('\n'));
